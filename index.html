@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI短剧全自动生成器</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;font-family:system-ui, sans-serif}
+  body{background:#121212;color:#eaeaea;padding:20px}
+  .wrap{max-width:700px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+  .card{background:#1e1e1e;padding:20px;border-radius:14px}
+  h1{font-size:20px;margin-bottom:10px}
+  textarea{width:100%;height:140px;background:#252525;color:#fff;border:none;border-radius:10px;padding:14px;font-size:15px;resize:none}
+  button{background:#0077ff;color:#fff;border:none;border-radius:10px;padding:14px;font-size:16px;font-weight:500;cursor:pointer}
+  button:disabled{background:#444}
+  #scriptResult{height:220px}
+  #videoResult{margin-top:10px;line-height:1.6}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>AI短剧全自动生成器</h1>
+    <textarea id="topic" placeholder="输入题材：都市反转 / 赘婿 / 神医 / 家庭矛盾 / 职场爽文"></textarea>
+    <button onclick="startFullAuto()">开始生成短剧</button>
+  </div>
+  <div class="card">
+    <h1>生成的剧本</h1>
+    <textarea id="scriptResult" readonly placeholder="剧本将在这里生成..."></textarea>
+  </div>
+  <div class="card">
+    <h1>视频结果</h1>
+    <div id="videoResult"></div>
+  </div>
+</div>
+<script>
+const DEEPSEEK_API_KEY = "sk-3db37623c4b04c20a1f214c28a565d2e";
+const JIMENG_AK = "AKLTMWRiMzM3Y2Y4N2Q5NGFhYThiZTM4ODE4NWJiZTJkZmU";
+const JIMENG_SK = "WW1aaVpEZ3paV1kyWldNd05HWWTFOamcxTkRjek1qaGINV1E1WkRBMk1ERQ==";
+const API_DEEPSEEK = "https://api.deepseek.com/v1/chat/completions";
+const API_JIMENG = "https://ark.cn-beijing.volces.com/api/v3/services/volcengine_jimeng_video_generation";
+
+async function startFullAuto() {
+  const topic = document.getElementById("topic").value.trim();
+  if (!topic) { alert("请输入题材"); return; }
+  const btn = document.querySelector("button");
+  btn.disabled = true;
+  btn.textContent = "生成中...";
+  const logEl = document.getElementById("videoResult");
+  logEl.innerHTML = "";
+  try {
+    log("✅ 正在生成剧本...");
+    const script = await generateScript(topic);
+    document.getElementById("scriptResult").value = script;
+    log("✅ 正在调用即梦AI生成视频，请稍候（约1-3分钟）...");
+    const videoUrl = await generateJimengVideo(script);
+    log("✅ 视频生成完成！");
+    logEl.innerHTML += `<video controls width="100%" style="margin-top:10px"><source src="${videoUrl}" type="video/mp4"></video><br><a href="${videoUrl}" target="_blank">下载视频</a>`;
+  } catch (e) {
+    log("❌ 出错：" + e.message);
+    console.error(e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "开始生成短剧";
+  }
+}
+
+async function generateScript(topic) {
+  const prompt = `你是爆款竖屏短剧编剧，生成60秒反转短剧。结构：0-3秒钩子→3-20秒冲突→20-40秒升级→40-55秒反转→55-60秒悬念。格式：镜头1 [时长] | 画面 | 台词。题材：${topic}，台词简短有力。`;
+  const res = await fetch(API_DEEPSEEK, {
+    method: "POST",
+    headers: { "Authorization": `Bearer ${DEEPSEEK_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "deepseek-chat", messages: [{ role: "user", content: prompt }], temperature: 0.7, max_tokens: 2048 })
+  });
+  const data = await res.json();
+  return data.choices?.[0]?.message?.content || "生成失败";
+}
+
+async function generateJimengVideo(script) {
+  const now = Date.now();
+  const auth = await getVolcAuth(now);
+  const res = await fetch(API_JIMENG, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${auth.token}`,
+      "X-Date": new Date(now).toISOString().replace(/[:-]|\.\d{3}/g, "")
+    },
+    body: JSON.stringify({
+      model: "jimeng-video",
+      input: {
+        script: script,
+        aspect_ratio: "9:16",
+        style: "realistic",
+        duration: 60
+      }
+    })
+  });
+  const data = await res.json();
+  if (data.output?.video_url) return data.output.video_url;
+  throw new Error("视频生成失败：" + JSON.stringify(data));
+}
+
+async function getVolcAuth(timestamp) {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", encoder.encode(JIMENG_SK), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(`POST\n/api/v3/services/volcengine_jimeng_video_generation\n\ncontent-type:application/json\nx-date:${new Date(timestamp).toISOString().split('.')[0].replace(/[-:T]/g,'')}Z\n`));
+  return {
+    token: `HMAC-SHA256 Credential=${JIMENG_AK}/${new Date(timestamp).toISOString().slice(0,10).replace(/-/g,'')}/cn-beijing/ark/request`,
+    signature: Array.from(new Uint8Array(signature)).map(b => b.toString(16).padStart(2,'0')).join('')
+  };
+}
+
+function log(msg) {
+  document.getElementById("videoResult").innerHTML += msg + "<br>";
+}
+</script>
+</body>
+</html>
